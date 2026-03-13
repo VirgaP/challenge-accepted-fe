@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function isChallengeOwner(challengeId) {
+      return isAuthenticated() && 
+             get(/databases/$(database)/documents/challenges/$(challengeId)).data.createdBy == request.auth.uid;
+    }
+    
+    function isChallengeParticipant(challengeId) {
+      return isAuthenticated() && 
+             exists(/databases/$(database)/documents/challenges/$(challengeId)) &&
+             get(/databases/$(database)/documents/challenges/$(challengeId)).data.participants[request.auth.uid] != null;
+    }
+    
+    // Users collection
+    match /users/{userId} {
+      // Users can read their own profile
+      allow read: if isOwner(userId);
+      
+      // Users can create their own profile on first login
+      allow create: if isOwner(userId) && 
+                      request.resource.data.keys().hasAll(['displayName', 'email', 'createdAt', 'notificationsEnabled']);
+      
+      // Users can update their own profile
+      allow update: if isOwner(userId);
+      
+      // No one can delete user profiles
+      allow delete: if false;
+    }
+    
+    // Challenges collection
+    match /challenges/{challengeId} {
+      // Anyone authenticated can read challenges they participate in
+      allow read: if isAuthenticated() && 
+                    (resource.data.createdBy == request.auth.uid || 
+                     resource.data.participants[request.auth.uid] != null);
+      
+      // Authenticated users can create challenges
+      allow create: if isAuthenticated() && 
+                      request.resource.data.createdBy == request.auth.uid &&
+                      request.resource.data.keys().hasAll(['title', 'description', 'createdBy', 'createdAt', 'status', 'type']);
+      
+      // Only challenge owner can update
+      allow update: if isChallengeOwner(challengeId);
+      
+      // Only challenge owner can delete
+      allow delete: if isChallengeOwner(challengeId);
+      
+      // Goals subcollection
+      match /goals/{goalId} {
+        // Participants can read goals
+        allow read: if isChallengeParticipant(challengeId);
+        
+        // Only challenge owner can create goals
+        allow create: if isChallengeOwner(challengeId) &&
+                        request.resource.data.keys().hasAll(['title', 'description', 'targetValue', 'unit', 'frequency', 'createdAt']);
+        
+        // Only challenge owner can update goals
+        allow update: if isChallengeOwner(challengeId);
+        
+        // Only challenge owner can delete goals
+        allow delete: if isChallengeOwner(challengeId);
+      }
+      
+      // Progress subcollection
+      match /progress/{progressId} {
+        // Participants can read all progress in their challenges
+        allow read: if isChallengeParticipant(challengeId);
+        
+        // Participants can create their own progress entries
+        allow create: if isChallengeParticipant(challengeId) &&
+                        request.resource.data.userId == request.auth.uid &&
+                        request.resource.data.keys().hasAll(['goalId', 'userId', 'value', 'loggedAt']) &&
+                        request.resource.data.loggedAt <= request.time;
+        
+        // Users can only update their own progress entries
+        allow update: if isChallengeParticipant(challengeId) &&
+                        resource.data.userId == request.auth.uid &&
+                        request.resource.data.userId == request.auth.uid;
+        
+        // Users can only delete their own progress entries
+        allow delete: if isChallengeParticipant(challengeId) &&
+                        resource.data.userId == request.auth.uid;
+      }
+      
+      // Prizes subcollection
+      match /prizes/{prizeId} {
+        // Participants can read prizes
+        allow read: if isChallengeParticipant(challengeId);
+        
+        // Only challenge owner can create prizes
+        allow create: if isChallengeOwner(challengeId) &&
+                        request.resource.data.setBy == request.auth.uid;
+        
+        // Only challenge owner can update prizes
+        allow update: if isChallengeOwner(challengeId);
+        
+        // Only challenge owner can delete prizes
+        allow delete: if isChallengeOwner(challengeId);
+      }
+    }
+    
+    // Deny all other access
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
